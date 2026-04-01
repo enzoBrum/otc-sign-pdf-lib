@@ -28,22 +28,15 @@ export class SignatureChecker {
   #fetchCallback: ((url: string) => Promise<string | null>) | null;
   #otsOid: string[] | null;
   caStore: forge.pki.CAStore | null;
-  #perfInfo: any;
 
   static async fromPdfAsync(
     pdf: Buffer,
     caStore: forge.pki.CAStore | null = null,
     fetchCallback: null | ((url: string) => Promise<string | null>) = null,
     otsOid: string[] | null = null,
-    perfInfo: any = null
   ): Promise<SignatureChecker> {
-    let begin = performance.now();
     const signingDoc = await PdfSigningDocument.fromPdfAsync(pdf);
-    let end = performance.now();
-
-    perfInfo.parserPdf.value += end - begin;
-
-    return new SignatureChecker(signingDoc, caStore, fetchCallback, otsOid, perfInfo);
+    return new SignatureChecker(signingDoc, caStore, fetchCallback, otsOid);
   }
 
   private constructor(
@@ -51,7 +44,6 @@ export class SignatureChecker {
     caStore: forge.pki.CAStore | null = null,
     fetchCallback: ((url: string) => Promise<string | null>) | null = null,
     otsOid: string[] | null = null,
-    perfInfo: any = null
   ) {
     this.#signingDoc = signingDoc;
     this.#fetchedCrls = new Map<string, any>();
@@ -59,7 +51,6 @@ export class SignatureChecker {
     this.#fetchCallback = fetchCallback;
     this.#otsOid = otsOid;
     this.caStore = caStore ? caStore : forge.pki.createCaStore();
-    this.#perfInfo = perfInfo;
   }
 
   async verifySignaturesAsync(): Promise<PdfVerifySignaturesResult | undefined> {
@@ -339,20 +330,12 @@ export class SignatureChecker {
   }
 
   private async verifyCertificates(message: CMS, validity: SignatureValidity) {
-    let begin = performance.now();
     const certs = await this.sortCertificates(message.certificates);
-    let end = performance.now();
-    this.#perfInfo.trustedChain.value += end - begin;
     const promises: Promise<void>[] = [];
-    begin = performance.now();
     for (let i = 0; i < certs.length; ++i) promises.push(this.fetchCrls(certs[i]));
     await Promise.all(promises);
-    end = performance.now();
-    this.#perfInfo.crls.value += end - begin;
 
     try {
-      // @ts-ignore
-      begin = performance.now();
       validity.individualChecks.trusted = this.caStore
         ? forge.pki.verifyCertificateChain(
             this.caStore,
@@ -385,8 +368,6 @@ export class SignatureChecker {
             }
           )
         : true;
-      end = performance.now();
-      this.#perfInfo.trustedChain.value += end - begin;
     } catch (error) {
       // @ts-ignore
       console.error(`Error while verifying certificates: ${error.message}`);
@@ -449,32 +430,18 @@ export class SignatureChecker {
   }
 
   private async verifySignatureAsync(signature: PDFDict, isLast: boolean): Promise<SignatureVerifySignatureResult> {
-    let begin = performance.now();
     const signBuffer = this.#signingDoc.getSignatureBuffer(signature);
     const signatureHexStr = this.#signingDoc.getSignatureHexString(signature);
     console.log(signatureHexStr);
     const signatureStr = Buffer.from(signatureHexStr, "hex").toString("latin1");
-    let end = performance.now();
 
-    this.#perfInfo.byteRange.value += end - begin;
-
-    begin = performance.now();
     const [parsedAsn1, message] = getMessageFromSignature(signatureStr);
-    end = performance.now();
-    this.#perfInfo.cmsParsing.value += end - begin;
 
     const signingCert = this.getSigningCert(message);
 
-    begin = performance.now();
     const [docHash, docHashForOts] = await this.calculateDocHash(signBuffer, message, signingCert);
-    end = performance.now();
 
-    this.#perfInfo.docHash.value += end - begin;
-
-    // last signature must go until the end.
-    begin = performance.now();
     const appended = isLast && !this.#signingDoc.isSignatureForEntireDocument(signature);
-    end = performance.now();
 
     const validity: SignatureValidity = {
       is_valid: false,
@@ -488,16 +455,9 @@ export class SignatureChecker {
       },
     };
 
-    begin = performance.now();
     await this.verifyCMSIntegrity(validity, message, parsedAsn1, docHash);
-    end = performance.now();
-
-    this.#perfInfo.cmsVerification.value += end - begin;
     await this.verifyCertificates(message, validity);
-    begin = performance.now();
     await this.verifyOTS(validity, signingCert, docHashForOts);
-    end = performance.now();
-    this.#perfInfo.verifyCertAu.value += end - begin;
 
     const is_otc = validity.individualChecks.does_ots_pades_match_signature_digest !== undefined;
     // @ts-ignore -> ts is not smart enough to see that the ternary will always return a boolean.
@@ -510,7 +470,6 @@ export class SignatureChecker {
       !appended;
     validity.individualChecks.is_signature_valid = validity.is_valid;
 
-    begin = performance.now();
     const signingTimeAttr = message.rawCapture.authenticatedAttributes.find(
       // @ts-ignore
       (c) => forge.asn1.derToOid(c.value[0].value) == "1.2.840.113549.1.9.5"
@@ -568,14 +527,10 @@ export class SignatureChecker {
       serial: signingCert.serialNumber,
     };
 
-    const result: SignatureVerifySignatureResult = {
+    return {
       certificate: certificateInfo,
       signature: signatureInfo,
       software_version: "1.0.0",
     };
-    end = performance.now();
-    this.#perfInfo.reportCreation.value += end - begin;
-
-    return result;
   }
 }
