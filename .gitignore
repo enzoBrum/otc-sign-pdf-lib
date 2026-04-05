@@ -2,3 +2,4 @@ node_modules/
 dist/
 
 remdra-sign-pdf-*.*.*.tgz
+pnpm-lock.yaml
